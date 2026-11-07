@@ -2590,7 +2590,7 @@ function getLoanStats(loan) {
   let paye = 0, interetPaye = 0, capitalPaye = 0, restant = 0, interetRestant = 0, sautees = 0, traitees = 0;
   let assurancePayee = 0, assuranceRestante = 0, fraisIntercalairesPayes = 0, totalCredit = 0, traiteesGlobal = 0;
   let mensActuelle = null, assuranceActuelle = null, phaseActuelle = null, capitalRestantDu = null;
-  let capActuel = 0, interetActuel = 0, assuranceDiffPayee = 0;
+  let capActuel = 0, interetActuel = 0, assuranceDiffPayee = 0, fraisRestants = 0;
   rows.forEach(r => {
     const isConstruction = r.phase === 'interet_seul'; // frais intercalaires : ne compte pas dans le suivi du crédit
     if (!isConstruction) totalCredit++; // dénominateur "mensualités traitées" : uniquement le vrai remboursement du crédit
@@ -2612,7 +2612,7 @@ function getLoanStats(loan) {
       if (!isConstruction) { traitees++; interetRestant += r.interet; /* intérêt reporté : reste dû, capitalisé sur le capital, mais toujours du crédit */ }
     } else {
       assuranceRestante += r.assurance || 0;
-      if (!isConstruction) { restant += r.mens; interetRestant += r.interet; }
+      if (!isConstruction) { restant += r.mens; interetRestant += r.interet; } else { fraisRestants += r.mens; }
       // Mensualité (et assurance, et phase, et capital dû) de la PROCHAINE
       // échéance non traitée (pas la dernière) : une seule notion de "mensualité
       // actuelle" qui évolue au fil des avenants et des cases cochées — plus de
@@ -2644,7 +2644,7 @@ function getLoanStats(loan) {
   return {
     rows, mensActuelle, isOngoing, paye, interetPaye, capitalPaye,
     restant, interetRestant, sautees, traitees, assurancePayee, assuranceRestante, assuranceActuelle,
-    mensActuelleTotale, enDiffere, capitalRestantDu, dejaDebloque, debloqueTotal, deblocageAVenir: Math.max(0, debloqueTotal - dejaDebloque), fraisIntercalairesPayes, assuranceDiffPayee, capActuel, interetActuel, totalCredit
+    mensActuelleTotale, enDiffere, capitalRestantDu, dejaDebloque, debloqueTotal, deblocageAVenir: Math.max(0, debloqueTotal - dejaDebloque), fraisIntercalairesPayes, assuranceDiffPayee, fraisIntercalairesRestants: fraisRestants, capActuel, interetActuel, totalCredit
   };
 }
 
@@ -3475,6 +3475,7 @@ function buildGsheetPayload() {
       interetPayePur: Math.round(st.interetPaye * 100) / 100,
       interetRestantPur: Math.round(st.interetRestant * 100) / 100,
       fraisIntercalairesPur: Math.round(st.fraisIntercalairesPayes * 100) / 100,
+      fraisIntercalairesRestants: Math.round(st.fraisIntercalairesRestants * 100) / 100,
       fraisIntercalaires: Math.round((st.fraisIntercalairesPayes + st.assuranceDiffPayee) * 100) / 100,
       traitees: st.traitees,
       totalMensualites: st.totalCredit
