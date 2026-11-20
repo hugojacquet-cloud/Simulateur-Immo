@@ -260,6 +260,10 @@ input[type=number]::-webkit-inner-spin-button{opacity:.3}
 .rgs-row b{color:#f0f6ff;font-size:1rem}
 .rgs-subrow{display:flex;justify-content:space-between;align-items:center;font-size:.66rem;color:#ff6b6b;margin-top:2px;padding-left:4px}
 .rgs-subrow b{color:#ff6b6b;font-size:.72rem;font-weight:700}
+.rgs-sep{border:none;border-top:1px solid #ffffff22;margin:16px 0 14px}
+.rgs-total-paye{display:flex;justify-content:space-between;align-items:baseline}
+.rgs-total-paye span{font-size:.85rem;color:#8b949e;font-weight:600}
+.rgs-total-paye b{font-size:1.8rem;color:#f0f6ff;font-weight:800}
 .rgs-split-bar{display:flex;height:8px;border-radius:4px;overflow:hidden;margin-top:14px;background:#0d1117}
 .rgs-split-interet{background:#f7c44f;height:100%}
 .rgs-split-capital{background:#4f8ef7;height:100%}
@@ -754,10 +758,10 @@ input[type=number]::-webkit-inner-spin-button{opacity:.3}
   <div class="remb-global-summary">
     <div class="rgs-progress-label" id="rgs-progress-label">0 / 0 mensualités traitées (0%)</div>
     <div class="bar-outer"><div class="bar-inner" id="rgs-progress-bar" style="width:0%"></div></div>
-    <div class="rgs-row"><span>💰 Total payé</span><b id="rgs-paye">0 €</b></div>
-    <div id="rgs-paye-compo"></div>
     <div class="rgs-row"><span>🏦 Reste à payer</span><b id="rgs-restant">0 €</b></div>
     <div id="rgs-restant-compo"></div>
+    <hr class="rgs-sep">
+    <div class="rgs-total-paye"><span>💰 Total payé</span><b id="rgs-paye">0 €</b></div>
     <div class="rgs-split-bar"><div class="rgs-split-capital" id="rgs-bar-capital"></div><div class="rgs-split-interet" id="rgs-bar-interet"></div><div class="rgs-split-interc" id="rgs-bar-interc"></div><div class="rgs-split-assur" id="rgs-bar-assur"></div></div>
     <div class="rgs-split-legend">
       <span><i class="dot capital"></i>Capital : <b id="rgs-capital">0 €</b></span>
