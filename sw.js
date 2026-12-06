@@ -1,5 +1,5 @@
-const CACHE_NAME = 'simulateur-immo-v3';
-const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+const CACHE_NAME = 'simulateur-immo-v5';
+const ASSETS = ['./', './index.html', './style.css', './app.js', './lcl-data.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
