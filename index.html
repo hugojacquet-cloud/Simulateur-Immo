@@ -161,6 +161,8 @@ if ('serviceWorker' in navigator) {
     <h3 id="eg-title">📊 Échéancier Global</h3>
     <p class="share-modal-desc" id="eg-desc">Vue cumulée de tous tes prêts, regroupée par palier de mensualité stable (comme le tableau échéancier de ta banque).</p>
     <div id="echeancier-global-body"></div>
+    <button class="share-modal-btn" onclick="exportEcheancierGlobal()">⬇️ Exporter (avenants, déblocages, dates clés…)</button>
+    <button class="share-modal-btn secondary" onclick="copyEcheancierGlobalExport()">📋 Copier l'export</button>
     <button class="share-modal-btn secondary" onclick="closeEcheancierGlobalModal()">Fermer</button>
   </div>
 </div>
@@ -213,6 +215,11 @@ if ('serviceWorker' in navigator) {
     <h1>Taux Moyen <span>Pondéré</span></h1>
   </div>
 
+  <div class="calc-mode" id="calc-mode">
+    <button type="button" data-mode="mensualite" onclick="setCalcMode('mensualite')">Calcul de mensualité</button>
+    <button type="button" data-mode="duree" onclick="setCalcMode('duree')">Calcul de durée</button>
+  </div>
+
   <div class="loans" id="loans"><div class="loan-card" style="--accent: #4f8ef7;"><div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt 1" value="Prêt classique" oninput="loans[0].label=this.value;refreshPrets();"><button class="btn-remove" onclick="removeLoan(1)">×</button></div><div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" placeholder="Montant" value="230000" oninput="updateLoan(1,'montant',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">€</span></div><div class="input-wrap taux"><input type="text" inputmode="decimal" placeholder="Taux" value="4" oninput="updateLoan(1,'taux',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">%</span></div></div><div class="loan-summary" id="s1" style="display: block;">160 000 € × 4% = <span>6 400 €/an</span></div></div><div class="loan-card" style="--accent: #f74f4f;"><div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt 2" value="PTZ" oninput="loans[1].label=this.value;refreshPrets();"><button class="btn-remove" onclick="removeLoan(2)">×</button></div><div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" placeholder="Montant" value="90000" oninput="updateLoan(2,'montant',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">€</span></div><div class="input-wrap taux"><input type="text" inputmode="decimal" placeholder="Taux" value="0" oninput="updateLoan(2,'taux',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">%</span></div></div><div class="loan-summary" id="s2" style="display: block;">90 000 € × 0% = <span>0 €/an</span></div></div><div class="loan-card" style="--accent: #4fc97a;"><div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt 3" value="Prêt Famille (Jacquet + Courtois)" oninput="loans[2].label=this.value;refreshPrets();"><button class="btn-remove" onclick="removeLoan(3)">×</button></div><div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" placeholder="Montant" value="60000" oninput="updateLoan(3,'montant',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">€</span></div><div class="input-wrap taux"><input type="text" inputmode="decimal" placeholder="Taux" value="0" oninput="updateLoan(3,'taux',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">%</span></div></div><div class="loan-summary" id="s3" style="display: block;">60 000 € × 0% = <span>0 €/an</span></div></div></div>
   <button class="btn-add btn-add-group" onclick="addGroup()">+ AJOUTER UN GROUPE DE PRÊTS</button>
 
@@ -231,9 +238,10 @@ if ('serviceWorker' in navigator) {
 
   <!-- Mensualité -->
   <div class="mensualite-section">
-    <div class="block-label" style="color:#4fc97a;margin-bottom:14px">Mensualité estimée</div>
+    <div class="block-label" id="men-title" style="color:#4fc97a;margin-bottom:14px">Mensualité estimée</div>
     <div class="men-phases" id="men-phases"></div>
     <div id="mensualite-display"><div class="mensualite-value">1 345 <span class="mensualite-unit">€/mois</span></div></div>
+    <div class="men-impact" id="men-impact"></div>
     <div class="mensualite-details show" id="mensualite-details">
       <div class="details-row">
         <div class="stat"><div class="mstat-label">Coût total</div><div class="mstat-value" id="cout-total">403 362 €</div></div>
