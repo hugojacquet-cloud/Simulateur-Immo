@@ -87,6 +87,24 @@ body{min-height:100vh;background:#0d1117;font-family:-apple-system,BlinkMacSyste
 .group-mini{font-size:.74rem;color:#7a9a8a;text-align:center;font-variant-numeric:tabular-nums}
 .group-mini b{color:#4fc97a;font-size:.95rem}
 .loan-group .btn-add{margin-top:0;border-color:#1f4a2c;color:#3a6a4a}
+/* ── MODE DE CALCUL (mensualité / durée) ── */
+.calc-mode{display:flex;gap:4px;background:#0a1a10;border:1px solid #4fc97a40;border-radius:12px;padding:4px;margin:0 0 14px}
+.calc-mode button{flex:1;background:transparent;border:none;border-radius:9px;color:#5a8a6a;font-family:inherit;font-size:.76rem;font-weight:700;padding:10px 6px;cursor:pointer;transition:background .2s,color .2s}
+.calc-mode button.active{background:#4fc97a;color:#0a1a10}
+.mens-input-wrap{position:relative;width:118px;flex:none}
+.mens-input-wrap input{width:100%;box-sizing:border-box;background:#0d1117;border:1px solid #4fc97a55;border-radius:8px;color:#4fc97a;font-family:inherit;font-size:1.05rem;font-weight:800;padding:8px 40px 8px 10px;text-align:right;outline:none}
+.mens-input-wrap span{position:absolute;right:9px;top:50%;transform:translateY(-50%);font-size:.7rem;color:#2a8a4a;pointer-events:none}
+.group-delta{font-size:.7rem;text-align:center;color:#7a9a8a;font-variant-numeric:tabular-nums;line-height:1.5;margin-top:2px}
+.group-delta .good{color:#4fc97a;font-weight:700}
+.group-delta .bad{color:#f7a44f;font-weight:700}
+.group-delta .warn{color:#f77a6a;font-weight:700}
+.btn-reset-base{background:transparent;border:1px solid #1f4a2c;border-radius:8px;color:#4fc97a;font-family:inherit;font-size:.68rem;padding:4px 10px;margin:6px auto 0;display:block;cursor:pointer}
+.men-impact{display:flex;flex-direction:column;gap:4px;font-size:.78rem;color:#7a9a8a;margin-top:12px;font-variant-numeric:tabular-nums}
+.men-impact:empty{display:none}
+.men-impact .good{color:#4fc97a;font-weight:700}
+.men-impact .bad{color:#f7a44f;font-weight:700}
+.men-impact .warn{color:#f77a6a;font-weight:700}
+.men-loan-sub{font-size:.62rem;color:#3a6a4a;padding-left:15px;margin-top:-3px}
 .btn-add-group{border-color:#4fc97a55;color:#4fc97a}
 .loan-group-select{background:#ffffff10;border:none;color:#8b949e;border-radius:6px;padding:4px 6px;font-size:.68rem;font-family:inherit;max-width:110px}
 .men-group-head{display:flex;justify-content:space-between;gap:8px;font-size:.66rem;letter-spacing:1px;text-transform:uppercase;color:#4fc97a;margin-top:8px;font-weight:700}

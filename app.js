@@ -206,7 +206,7 @@ async function saveToSupabase() {
   const payload = {
     household_id: currentHouseholdId,
     loans, sections: SECTIONS, remb,
-    meta: { apport, duree, loanGroups, nextGroupId, dureeConstructionMois, projetStartDate, nextId, nextRembId },
+    meta: { apport, duree, loanGroups, nextGroupId, calcMode, dureeConstructionMois, projetStartDate, nextId, nextRembId },
     updated_at: new Date().toISOString(),
     updated_by: currentUser.id
   };
@@ -417,6 +417,8 @@ let nextId   = 4, duree = 25, tauxMoyen = 0, capital = 0;
 // Groupes de prêts : chaque prêt appartient à un groupe (loan.groupId) ; chaque groupe a sa propre durée.
 let loanGroups = [{"id":1,"label":"Groupe 1","duree":25}];
 let nextGroupId = 2;
+// Mode de calcul de l'onglet Taux & Prêts : 'mensualite' (durée -> mensualité) ou 'duree' (mensualité testée -> durée)
+let calcMode = 'mensualite';
 // Sécurité : nextId doit toujours être supérieur à tous les ids existants
 if (loans.length && loans.some(l=>l.id>=nextId)) nextId = Math.max(...loans.map(l=>l.id))+1;
 
@@ -434,6 +436,8 @@ function normalizeGroups() {
   if (!Array.isArray(loanGroups) || !loanGroups.length) loanGroups = [{id:1,label:"Groupe 1",duree:duree||25}];
   loanGroups.forEach(g => {
     g.duree = Math.min(25, Math.max(5, parseInt(g.duree) || 25));
+    // Mensualité testée (mode "Calcul de durée") : null = on part de la mensualité de base du groupe
+    g.mCustom = (typeof g.mCustom === 'number' && g.mCustom > 0) ? g.mCustom : null;
     if (typeof g.label !== 'string') g.label = '';
   });
   const ids = new Set(loanGroups.map(g => g.id));
@@ -448,6 +452,7 @@ function applyLoanGroups(src) {
   if (src && Array.isArray(src.loanGroups) && src.loanGroups.length) loanGroups = src.loanGroups;
   else loanGroups = [{id:1,label:"Groupe 1",duree:(src && typeof src.duree === 'number') ? src.duree : duree}];
   if (src && typeof src.nextGroupId === 'number') nextGroupId = src.nextGroupId;
+  if (src && (src.calcMode === 'duree' || src.calcMode === 'mensualite')) calcMode = src.calcMode;
 }
 
 function groupLabel(g, i) { return g.label || ('Groupe ' + (i+1)); }
@@ -463,58 +468,207 @@ function onGroupDuree(gid, el) {
   refreshMensualite();
 }
 
+// ── Helpers du mode "Calcul de durée" ──
+const SIM_MAX_MOIS = 1200; // 100 ans : au-delà on considère que la mensualité est insuffisante
+
+function fmtDuree(months) {
+  months = Math.round(months);
+  const a = Math.floor(months / 12), m = months % 12;
+  if (a === 0) return m + ' mois';
+  return a + (a > 1 ? ' ans' : ' an') + (m ? ' ' + m + ' mois' : '');
+}
+function fmtDeltaDuree(dMonths) {
+  const d = Math.round(dMonths);
+  if (d === 0) return 'durée identique';
+  return (d < 0 ? '−' : '+') + fmtDuree(Math.abs(d));
+}
+function fmtDeltaEur(d, dec) {
+  if (Math.abs(d) < 0.005) return '0 €';
+  return (d < 0 ? '−' : '+') + fmt(Math.abs(d), dec || 0) + ' €';
+}
+function fmtInputNum(v) { return String(Math.round(v * 100) / 100).replace('.', ','); }
+
+// Simule le remboursement d'un groupe avec une mensualité TOTALE constante M.
+// Chaque mois, M est répartie entre les prêts en cours au prorata de leur mensualité de base ;
+// quand un prêt est soldé, sa part est automatiquement reportée sur les autres (la somme versée reste M).
+// À la mensualité de base (M = M0) tous les prêts se terminent ensemble : on retrouve exactement la durée de base.
+// Renvoie [{ pay (part initiale), n (mois du solde), paid (total remboursé) }] ou null si M est trop faible.
+function simGroupe(used, base, M) {
+  const M0 = base.reduce((s,x) => s + x, 0);
+  if (!(M > 0) || !(M0 > 0)) return null;
+  const k = M / M0;
+  const st = used.map((l, j) => ({ bal: p(l.montant), r: p(l.taux) / 1200, w: base[j] * k, n: 0, paid: 0, done: false, pm: 0, due: 0 }));
+  // Garde-fou : la part de chaque prêt doit au moins couvrir ses propres intérêts
+  if (st.some(x => x.r > 0 && x.w <= x.bal * x.r + 0.005)) return null;
+  let month = 0;
+  while (st.some(x => !x.done) && month < SIM_MAX_MOIS) {
+    month++;
+    let budget = M, pool = st.filter(x => !x.done);
+    pool.forEach(x => { x.due = x.bal * (1 + x.r); x.pm = 0; });
+    while (pool.length) {
+      const W = pool.reduce((s,x) => s + x.w, 0);
+      const capped = pool.filter(x => budget * x.w / W >= x.due);
+      if (!capped.length) { pool.forEach(x => { x.pm = budget * x.w / W; }); break; }
+      capped.forEach(x => { x.pm = x.due; budget -= x.due; });
+      pool = pool.filter(x => !capped.includes(x));
+    }
+    st.forEach(x => {
+      if (x.done) return;
+      x.paid += x.pm; x.bal = x.due - x.pm;
+      if (x.bal <= 0.005) { x.bal = 0; x.done = true; x.n = month; }
+    });
+  }
+  if (st.some(x => !x.done)) return null;
+  return st.map(x => ({ pay: x.w, n: x.n, paid: x.paid }));
+}
+
+// Calcul d'un groupe dans le mode courant. Dans les deux modes, la même structure est renvoyée.
+function calcGroupe(g, gi) {
+  const ls   = loans.filter(l => l.groupId === g.id);
+  const used = ls.filter(l => p(l.montant) > 0);
+  const N0   = g.duree * 12;
+  const cap  = used.reduce((s,l) => s + p(l.montant), 0);
+  const int  = used.reduce((s,l) => s + p(l.montant) * p(l.taux) / 100, 0);
+  // Mensualité "de base" : celle du mode "Calcul de mensualité" pour la durée du groupe
+  const base = used.map(l => mensualiteCalc(p(l.montant), p(l.taux), g.duree));
+  const M0   = base.reduce((s,x) => s + x, 0);
+  const c = { g, gi, ls, cap, taux: cap > 0 ? int / cap * 100 : 0, M0, N0, tot0: M0 * N0, valid: true };
+
+  if (calcMode === 'duree' && M0 > 0) {
+    const M = g.mCustom != null ? g.mCustom : M0;
+    const sim = simGroupe(used, base, M);
+    c.m = M;
+    c.valid = !!sim;
+    c.rows = used.map((l, j) => ({ l, i: loans.indexOf(l), pay: sim ? sim[j].pay : base[j] * M / M0, n: sim ? sim[j].n : Infinity, paid: sim ? sim[j].paid : Infinity }));
+    c.n   = sim ? Math.max(...sim.map(r => r.n)) : Infinity;
+    c.tot = sim ? sim.reduce((s,r) => s + r.paid, 0) : Infinity;
+    // Bornes du curseur : de ~50 ans (mensualité mini) à ~1/3 de la durée de base (mini 2 ans)
+    const shortY = Math.max(2, Math.round(g.duree / 3));
+    const kmin = Math.max(...used.map((l,j) => mensualiteCalc(p(l.montant), p(l.taux), 50) / base[j]));
+    const kmax = Math.min(...used.map((l,j) => mensualiteCalc(p(l.montant), p(l.taux), shortY) / base[j]));
+    c.minM = M0 * kmin; c.maxM = M0 * Math.max(kmax, kmin * 1.5);
+  } else {
+    c.rows = used.map((l, j) => ({ l, i: loans.indexOf(l), pay: base[j], n: N0, paid: base[j] * N0 }));
+    c.m = M0; c.n = N0; c.tot = M0 * N0;
+  }
+  return c;
+}
+
+// Met à jour les contrôles (curseur, champ, textes) d'un groupe en mode "Calcul de durée"
+function refreshGroupeDuree(c) {
+  const id = c.g.id;
+  const rng = document.getElementById('gms-' + id), inp = document.getElementById('gmv-' + id);
+  const delta = document.getElementById('gd-' + id), rst = document.getElementById('gmr-' + id);
+  if (!rng) return;
+  const hasCap = c.M0 > 0;
+  rng.disabled = !hasCap;
+  if (hasCap) {
+    const range = c.maxM - c.minM;
+    const step = range > 2500 ? 10 : range > 400 ? 5 : 1;
+    const lo = Math.floor(c.minM / step) * step, hi = Math.ceil(c.maxM / step) * step;
+    rng.min = lo; rng.max = hi; rng.step = step; rng.value = Math.min(hi, Math.max(lo, c.m));
+    rng.style.setProperty('--pct', (Math.min(1, Math.max(0, (c.m - lo) / (hi - lo))) * 100) + '%');
+    const tl = document.getElementById('gmin-' + id), th = document.getElementById('gmax-' + id);
+    if (tl) tl.textContent = fmt(lo) + ' €'; if (th) th.textContent = fmt(hi) + ' €';
+  }
+  if (inp && document.activeElement !== inp) inp.value = hasCap ? fmtInputNum(c.m) : '';
+  if (rst) rst.style.display = (hasCap && c.g.mCustom != null) ? 'block' : 'none';
+  if (!delta) return;
+  if (!hasCap) { delta.innerHTML = ''; return; }
+  if (!c.valid) {
+    delta.innerHTML = '<span class="warn">⚠️ Mensualité trop faible : elle ne couvre pas les intérêts (ou dépasse 100 ans)</span>';
+    return;
+  }
+  const dM = c.m - c.M0, dN = c.n - c.N0, dI = c.tot - c.tot0;
+  const cls = v => v < -0.005 ? 'good' : v > 0.005 ? 'bad' : '';
+  delta.innerHTML =
+    'Base : ' + fmt(c.M0, 2) + ' €/mois sur ' + c.g.duree + ' ans<br>' +
+    (Math.abs(dM) < 0.005
+      ? '= mensualité de base'
+      : fmtDeltaEur(dM, 0) + '/mois → <span class="' + cls(dN) + '">' + fmtDeltaDuree(dN) + '</span>' +
+        ' · intérêts <span class="' + cls(dI) + '">' + fmtDeltaEur(dI, 0) + '</span>');
+}
+
 function refreshMensualite() {
   const disp = document.getElementById("mensualite-display");
   const det  = document.getElementById("mensualite-details");
   const phasesEl = document.getElementById("men-phases");
+  const impactEl = document.getElementById("men-impact");
+  const titleEl  = document.getElementById("men-title");
+  const dureeMode = calcMode === 'duree';
+  if (titleEl) titleEl.textContent = dureeMode ? 'Durée de remboursement' : 'Mensualité estimée';
 
-  // Calcul par groupe (chaque groupe a sa durée), puis agrégat global
-  const calc = loanGroups.map((g, gi) => {
-    const ls  = loans.filter(l => l.groupId === g.id);
-    const n   = g.duree * 12;
-    const cap = ls.reduce((s,l) => s + p(l.montant), 0);
-    const int = ls.reduce((s,l) => s + p(l.montant) * p(l.taux) / 100, 0);
-    const m   = ls.reduce((s,l) => s + mensualiteCalc(p(l.montant), p(l.taux), g.duree), 0);
-    return { g, gi, ls, n, cap, taux: cap > 0 ? int / cap * 100 : 0, m, tot: m * n };
-  });
+  // Calcul par groupe, puis agrégat global
+  const calc = loanGroups.map((g, gi) => calcGroupe(g, gi));
 
-  // Mini-récap de chaque groupe (sous son slider)
+  // Mini-récap de chaque groupe (sous son curseur)
   calc.forEach(c => {
     const el = document.getElementById("gm-" + c.g.id);
-    if (!el) return;
-    el.innerHTML = c.cap > 0
-      ? '<b>' + fmt(c.m, 2) + ' €/mois</b> · ' + fmt(c.cap) + ' € · taux moyen ' + c.taux.toFixed(2) + '%'
-      : 'Renseignez les prêts de ce groupe';
+    if (el) {
+      if (c.cap <= 0) el.innerHTML = 'Renseignez les prêts de ce groupe';
+      else if (dureeMode) el.innerHTML = (c.valid ? '<b>' + fmtDuree(c.n) + '</b>' : '<b>—</b>') + ' · ' + fmt(c.cap) + ' € · taux moyen ' + c.taux.toFixed(2) + '%';
+      else el.innerHTML = '<b>' + fmt(c.m, 2) + ' €/mois</b> · ' + fmt(c.cap) + ' € · taux moyen ' + c.taux.toFixed(2) + '%';
+    }
+    if (dureeMode) refreshGroupeDuree(c);
   });
 
   if (capital <= 0) {
     disp.innerHTML = '<div class="mensualite-placeholder">Renseignez vos prêts ci-dessus</div>';
     det.classList.remove("show");
     if (phasesEl) phasesEl.innerHTML = '';
+    if (impactEl) impactEl.innerHTML = '';
     sharedMensualite = 0;
     syncMensualiteToBudget();
     return;
   }
 
   const active   = calc.filter(c => c.cap > 0);
-  const mTotal   = calc.reduce((s,c) => s + c.m, 0);
-  const total    = calc.reduce((s,c) => s + c.tot, 0);
+  const allValid = active.every(c => c.valid);
+  const mTotal   = calc.reduce((s,c) => s + c.m, 0);   // mensualité totale (tous prêts en cours) : c'est elle qui est liée au Budget
+  const total    = allValid ? calc.reduce((s,c) => s + (c.cap > 0 ? c.tot : 0), 0) : 0;
   const interets = total - capital;
-  const maxN     = Math.max(...active.map(c => c.n));
-  disp.innerHTML = '<div class="mensualite-value">'+fmt(mTotal,2)+' <span class="mensualite-unit">€/mois</span></div>';
-  document.getElementById("cout-total").textContent     = fmt(total)+" €";
-  document.getElementById("cout-interets").textContent  = fmt(interets)+" €";
-  document.getElementById("nb-mensualites").textContent = maxN;
-  document.getElementById("bar-cap").style.width = (capital/total*100)+"%";
-  document.getElementById("bar-int").style.width = (interets/total*100)+"%";
+  const maxN     = allValid ? Math.max(...active.map(c => c.n)) : 0;
+
+  if (dureeMode) {
+    const a = Math.floor(Math.round(maxN) / 12), mo = Math.round(maxN) % 12;
+    disp.innerHTML = allValid
+      ? '<div class="mensualite-value">' + a + ' <span class="mensualite-unit">an' + (a > 1 ? 's' : '') + '</span>' +
+        (mo ? ' ' + mo + ' <span class="mensualite-unit">mois</span>' : '') + '</div>'
+      : '<div class="mensualite-value">—</div>';
+    // Impact global par rapport à la mensualité de base
+    if (impactEl) {
+      const M0T = active.reduce((s,c) => s + c.M0, 0);
+      const N0T = Math.max(...active.map(c => c.N0));
+      const T0  = active.reduce((s,c) => s + c.tot0, 0);
+      const cls = v => v < -0.005 ? 'good' : v > 0.005 ? 'bad' : '';
+      let h = '<div>💶 <b style="color:#e8edf5">' + fmt(mTotal, 2) + ' €/mois</b> testés · base ' + fmt(M0T, 2) + ' €/mois sur ' + fmtDuree(N0T) +
+              (Math.abs(mTotal - M0T) >= 0.005 ? ' (' + fmtDeltaEur(mTotal - M0T, 0) + '/mois)' : '') + '</div>';
+      if (allValid) {
+        h += '<div>⏱️ <span class="' + cls(maxN - N0T) + '">' + fmtDeltaDuree(maxN - N0T) + '</span> vs la durée de base</div>' +
+             '<div>💰 Intérêts : <span class="' + cls(total - T0) + '">' + fmtDeltaEur(total - T0, 0) + '</span> vs la base</div>';
+      } else {
+        h += '<div class="warn">⚠️ Une mensualité est trop faible pour rembourser le groupe (intérêts non couverts).</div>';
+      }
+      impactEl.innerHTML = h;
+    }
+  } else {
+    disp.innerHTML = '<div class="mensualite-value">'+fmt(mTotal,2)+' <span class="mensualite-unit">€/mois</span></div>';
+    if (impactEl) impactEl.innerHTML = '';
+  }
+
+  document.getElementById("cout-total").textContent     = allValid ? fmt(total)+" €" : "—";
+  document.getElementById("cout-interets").textContent  = allValid ? fmt(interets)+" €" : "—";
+  document.getElementById("nb-mensualites").textContent = allValid ? maxN : "—";
+  document.getElementById("bar-cap").style.width = allValid ? (capital/total*100)+"%" : "100%";
+  document.getElementById("bar-int").style.width = allValid ? (interets/total*100)+"%" : "0%";
   det.classList.add("show");
 
-  // Phases : quand un groupe se termine avant les autres, la mensualité baisse
+  // Phases : quand un prêt (ou un groupe) se termine avant les autres, la mensualité baisse
   if (phasesEl) {
-    const ends = [...new Set(active.map(c => c.g.duree))].sort((a,b) => a-b);
-    phasesEl.innerHTML = ends.slice(0, -1).map(d => {
-      const after = active.filter(c => c.g.duree > d).reduce((s,c) => s + c.m, 0);
-      return '<span>Après ' + d + ' ans : <b style="color:#4fc97a">' + fmt(after,2) + ' €/mois</b></span>';
+    const ends = allValid ? [...new Set(active.map(c => c.n))].sort((a,b) => a-b) : [];
+    phasesEl.innerHTML = ends.slice(0, -1).map(n => {
+      const after = active.filter(c => c.n > n).reduce((s,c) => s + c.m, 0);
+      return '<span>Après ' + fmtDuree(n) + ' : <b style="color:#4fc97a">' + fmt(after,2) + ' €/mois</b></span>';
     }).join('');
   }
 
@@ -524,30 +678,66 @@ function refreshMensualite() {
     const multi = loanGroups.length > 1;
     menLoans.innerHTML = active.map(c => {
       const head = multi
-        ? '<div class="men-group-head"><span>' + esc(groupLabel(c.g, c.gi)) + ' · ' + c.g.duree + ' ans</span><span>' + fmt(c.m,2) + ' €/mois</span></div>'
+        ? '<div class="men-group-head"><span>' + esc(groupLabel(c.g, c.gi)) + ' · ' + (c.valid ? fmtDuree(c.n) : '—') + '</span><span>' + fmt(c.m,2) + ' €/mois</span></div>'
         : '';
-      const rows = c.ls
-        .map(l => ({ l, i: loans.indexOf(l), m: mensualiteCalc(p(l.montant), p(l.taux), c.g.duree) }))
-        .filter(o => p(o.l.montant) > 0)
-        .map(({l,i,m}) => {
+      const rows = c.rows.map(({l,i,pay,n,paid}) => {
           const color = COLORS[i % COLORS.length];
-          const pct   = mTotal > 0 ? m / mTotal * 100 : 0;
+          const pct   = mTotal > 0 ? pay / mTotal * 100 : 0;
           const label = l.label || ('Prêt ' + (i+1));
+          const sub = dureeMode
+            ? '<div class="men-loan-sub">' + (isFinite(n) ? 'Soldé après ' + fmtDuree(n) + ' · intérêts ' + fmt(Math.max(0, Math.round(paid - p(l.montant)))) + ' €' : '⚠️ mensualité insuffisante') + '</div>'
+            : '';
           return '<div class="men-loan-row">' +
             '<div class="men-loan-dot" style="background:'+color+'"></div>' +
             '<div class="men-loan-label" title="'+esc(label)+'">'+esc(label)+'</div>' +
             '<div class="men-loan-bar-bg"><div class="men-loan-bar" style="width:'+pct.toFixed(1)+'%;background:'+color+'"></div></div>' +
-            '<div class="men-loan-amt" style="color:'+color+'">'+fmt(m,2)+' €/mois</div>' +
+            '<div class="men-loan-amt" style="color:'+color+'">'+fmt(pay,2)+' €/mois</div>' +
             '<div class="men-loan-pct">'+pct.toFixed(0)+'%</div>' +
-          '</div>';
+          '</div>' + sub;
         }).join('');
       return head + rows;
     }).join('');
   }
 
+  // Lien avec l'onglet Budget familial : la mensualité du mode courant
+  // (mensualité calculée, ou mensualité testée en mode "Calcul de durée")
   sharedMensualite = Math.round(mTotal);
   syncMensualiteToBudget();
   refreshEndettement();
+}
+
+// ── Mode de calcul + contrôles de mensualité testée ──
+function updateCalcModeUI() {
+  document.querySelectorAll('#calc-mode button').forEach(b => b.classList.toggle('active', b.dataset.mode === calcMode));
+}
+function setCalcMode(mode) {
+  if (mode !== 'mensualite' && mode !== 'duree') return;
+  if (calcMode === mode) return;
+  calcMode = mode;
+  renderLoans(); // reconstruit les contrôles des groupes (curseur de durée <-> curseur de mensualité)
+}
+function onGroupMensSlider(gid, el) {
+  const g = loanGroups.find(x => x.id === gid);
+  if (!g) return;
+  g.mCustom = parseFloat(el.value) || null;
+  const inp = document.getElementById('gmv-' + gid);
+  if (inp) inp.value = g.mCustom ? fmtInputNum(g.mCustom) : '';
+  refreshMensualite();
+}
+function onGroupMensInput(gid, el) {
+  const g = loanGroups.find(x => x.id === gid);
+  if (!g) return;
+  const v = p(el.value.replace(/[^0-9.,]/g, ''));
+  g.mCustom = v > 0 ? v : null; // champ vide = retour à la mensualité de base
+  refreshMensualite();
+}
+function resetGroupMens(gid) {
+  const g = loanGroups.find(x => x.id === gid);
+  if (!g) return;
+  g.mCustom = null;
+  const inp = document.getElementById('gmv-' + gid);
+  if (inp) inp.value = '';
+  refreshMensualite();
 }
 
 function syncMensualiteToBudget() {
@@ -684,6 +874,7 @@ function refreshPrets() {
 
 function renderLoans() {
   normalizeGroups();
+  updateCalcModeUI();
   const c=document.getElementById("loans"); c.innerHTML="";
   const multi = loanGroups.length > 1;
   loanGroups.forEach((g, gi) => {
@@ -696,15 +887,28 @@ function renderLoans() {
           ' oninput="onGroupLabel('+g.id+',this.value)" />'+
         (multi?'<button class="btn-remove" onclick="removeGroup('+g.id+')" title="Supprimer ce groupe">×</button>':'')+
       '</div>'+
-      '<div class="group-slider">'+
-        '<div class="slider-row">'+
-          '<input type="range" min="5" max="25" step="1" value="'+g.duree+'" style="--pct:'+pct+'%"'+
-            ' oninput="onGroupDuree('+g.id+',this)" />'+
-          '<div class="slider-years"><span id="gdur-'+g.id+'">'+g.duree+'</span> ans</div>'+
-        '</div>'+
-        '<div class="slider-ticks"><span>5</span><span>10</span><span>15</span><span>20</span><span>25 ans</span></div>'+
-        '<div class="group-mini" id="gm-'+g.id+'"></div>'+
-      '</div>';
+      (calcMode === 'duree'
+        ? '<div class="group-slider">'+
+            '<div class="slider-row">'+
+              '<input type="range" id="gms-'+g.id+'" min="0" max="100" step="1" value="0" style="--pct:0%"'+
+                ' oninput="onGroupMensSlider('+g.id+',this)" />'+
+              '<div class="mens-input-wrap"><input type="text" inputmode="decimal" id="gmv-'+g.id+'" placeholder="Mensualité"'+
+                ' oninput="onGroupMensInput('+g.id+',this)" onblur="refreshMensualite()" /><span>€/mois</span></div>'+
+            '</div>'+
+            '<div class="slider-ticks"><span id="gmin-'+g.id+'"></span><span id="gmax-'+g.id+'"></span></div>'+
+            '<div class="group-mini" id="gm-'+g.id+'"></div>'+
+            '<div class="group-delta" id="gd-'+g.id+'"></div>'+
+            '<button type="button" class="btn-reset-base" id="gmr-'+g.id+'" style="display:none" onclick="resetGroupMens('+g.id+')">↺ Revenir à la mensualité de base</button>'+
+          '</div>'
+        : '<div class="group-slider">'+
+            '<div class="slider-row">'+
+              '<input type="range" min="5" max="25" step="1" value="'+g.duree+'" style="--pct:'+pct+'%"'+
+                ' oninput="onGroupDuree('+g.id+',this)" />'+
+              '<div class="slider-years"><span id="gdur-'+g.id+'">'+g.duree+'</span> ans</div>'+
+            '</div>'+
+            '<div class="slider-ticks"><span>5</span><span>10</span><span>15</span><span>20</span><span>25 ans</span></div>'+
+            '<div class="group-mini" id="gm-'+g.id+'"></div>'+
+          '</div>');
     const groupLoansList = loans.filter(l => l.groupId === g.id);
     groupLoansList.forEach((loan, j) => {
       const i = loans.indexOf(loan);
@@ -2321,6 +2525,139 @@ function closeEcheancierGlobalModal() {
 }
 
 // ══════════════════════════════════════════
+// EXPORT DIAGNOSTIC DE L'ÉCHÉANCIER GLOBAL
+// Fichier JSON autonome : paramètres de chaque prêt, tous les avenants (déblocages,
+// fin de différé, taux, assurance, remb. anticipés) avec leur date et leur mois d'effet,
+// chronologie croisée des dates clés, contrôles de cohérence, échéancier mois par mois
+// et tableau par paliers — de quoi diagnostiquer une incohérence sans rien redemander.
+// ══════════════════════════════════════════
+function buildEcheancierGlobalExport() {
+  const r = x => Math.round((parseFloat(x) || 0) * 100) / 100;
+  const dateAt = i => projetStartDate ? isoLocal(addMonthsDate(projetStartDate, i)) : null;
+  const prets = [], evenements = [], alertesGlobales = [];
+  if (!projetStartDate) alertesGlobales.push('Date de démarrage du projet non renseignée : aucune date calendaire calculable, avenants positionnés par mois relatif.');
+
+  remb.forEach(loan => {
+    const alertes = [];
+    let rows = [], erreur = null;
+    try { rows = computeAmortSchedule(loan); } catch (e) { erreur = String((e && e.message) || e); alertes.push('Erreur de calcul : ' + erreur); }
+    const montantTotal = r(loan.montant);
+    const avs = (loan.avenants || []).map(a => ({ a, m: avenantMonthIndex(loan, a) }))
+      .sort((x, y) => (x.m - y.m) || String(x.a.dateISO || '').localeCompare(String(y.a.dateISO || '')));
+
+    let cumul = 0;
+    const avenants = avs.map(({ a, m }) => {
+      const o = { id: a.id, type: a.type, libelle: describeAvenant(a), date: a.dateISO || null, moisEffet: m + 1, debutPeriode: dateAt(m), previsionnel: !!a.previsionnel };
+      if (a.type === 'deblocage') {
+        cumul += r(a.montant);
+        o.montant = r(a.montant); o.cumulDebloque = r(cumul); o.resteADebloquer = r(montantTotal - cumul);
+      } else if (a.type === 'remb_anticipe') { o.montant = r(a.montant); o.mode = a.mode || null; }
+      else if (a.type === 'taux') { o.nouveauTaux = a.nouveauTaux; o.mode = a.mode || null; }
+      else if (a.type === 'assurance') { o.nouvelleAssuranceTaux = a.nouvelleAssuranceTaux; }
+      else if (a.type === 'debut_capital') { o.differeRegMoisPret = parseInt(loan.differeRegMois) || 0; }
+      if (projetStartDate && !a.dateISO) alertes.push('Avenant « ' + describeAvenant(a) + ' » sans date réelle (positionné via atMonth ' + (a.atMonth != null ? a.atMonth : '?') + ').');
+      o.brut = a;
+      evenements.push({ date: a.dateISO || null, moisEffet: m + 1, pret: loan.label || 'Prêt', type: a.type, detail: describeAvenant(a), previsionnel: !!a.previsionnel });
+      return o;
+    });
+
+    if (loan.differe && cumul > montantTotal + 0.005) alertes.push('Déblocages cumulés (' + r(cumul) + ' €) supérieurs à l\'enveloppe (' + montantTotal + ' €).');
+    if (loan.differe && !avs.some(x => x.a.type === 'debut_capital')) alertes.push('Prêt en différé sans fin de différé déclarée.');
+
+    const nbInteretSeul = rows.filter(x => x.phase === 'interet_seul').length;
+    const idxCap = rows.findIndex(x => x.phase !== 'interet_seul');
+    const sum = k => r(rows.reduce((s, x) => s + (x[k] || 0), 0));
+    const tot = { mensualitesHorsAssurance: sum('mens'), interets: sum('interet'), capital: sum('principal'), assurance: sum('assurance') };
+    tot.totalAvecAssurance = r(tot.mensualitesHorsAssurance + tot.assurance);
+
+    if (nbInteretSeul > 0) {
+      evenements.push({ date: dateAt(nbInteretSeul), moisEffet: nbInteretSeul + 1, pret: loan.label || 'Prêt', type: 'fin_differe_effective', detail: 'Premier mois avec remboursement de capital (après ' + nbInteretSeul + ' mois de différé)', previsionnel: false });
+    }
+    if (rows.length) {
+      evenements.push({ date: dateAt(rows.length - 1), moisEffet: rows.length, pret: loan.label || 'Prêt', type: 'derniere_echeance', detail: 'Dernière échéance calculée', previsionnel: false });
+    }
+
+    const rembourseTotal = r(rows.capitalFinalTotal != null ? montantTotal - rows.capitalFinalTotal : 0);
+    prets.push({
+      id: loan.id, label: loan.label || 'Prêt',
+      parametres: {
+        montantContractuel: montantTotal, dureeAns: loan.duree, tauxAnnuelPct: parseFloat(loan.taux) || 0, assuranceTauxAnnuelPct: parseFloat(loan.assuranceTaux) || 0,
+        differe: !!loan.differe, differeRegMois: parseInt(loan.differeRegMois) || 0, pretTableauBanque: !!loan.table, differeFixe: loan.table ? isDiffereFixe(loan) : false,
+        paliersMensualite: loan.echeancierRanges || [], paliersAssurance: loan.assuranceRanges || []
+      },
+      synthese: {
+        nbEcheances: rows.length, moisDiffereInteretsSeuls: nbInteretSeul,
+        premierMoisCapital: idxCap >= 0 ? idxCap + 1 : null, datePremierMoisCapital: idxCap >= 0 ? dateAt(idxCap) : null,
+        dateDerniereEcheance: rows.length ? dateAt(rows.length - 1) : null,
+        capitalDebloqueCumule: loan.differe ? r(cumul) : montantTotal, resteADebloquer: loan.differe ? r(montantTotal - cumul) : 0,
+        capitalRembourseProjete: rembourseTotal, capitalRestantFinalTotal: r(rows.capitalFinalTotal), capitalRestantFinalDebloque: r(rows.capitalFinal),
+        totaux: tot,
+        echeancesPayees: rows.filter(x => x.state === 1).length, echeancesSautees: rows.filter(x => x.state === 2).length
+      },
+      alertes,
+      avenants,
+      echeancier: {
+        colonnes: ['n', 'debutPeriode', 'phase', 'etat(0=a venir,1=payee,2=sautee)', 'mensualiteHorsAssurance', 'interets', 'capital', 'assurance', 'capitalDebloquePrisEnCompteCeMois', 'capitalRestantTotal(valeur brute app)'],
+        lignes: rows.map(x => [x.i + 1, dateAt(x.i), x.phase, x.state, r(x.mens), r(x.interet), r(x.principal), r(x.assurance), r(x.capitalAvant), r(x.capitalRestantTotal)])
+      }
+    });
+  });
+
+  evenements.sort((a, b) => (a.date === null) - (b.date === null) || String(a.date || '').localeCompare(String(b.date || '')) || a.moisEffet - b.moisEffet);
+
+  let paliers = null;
+  try {
+    const g = computeGlobalEcheancierTable();
+    paliers = {
+      prets: g.loans.map(l => l.label || 'Prêt'),
+      lignes: g.groups.map(x => ({ debutMois: x.debut, finMois: x.fin, debutPeriode: dateAt(x.debut - 1), finPeriode: dateAt(x.fin - 1), parPret: x.vec, total: r(x.vec.reduce((s, v) => s + v, 0)) }))
+    };
+  } catch (e) { alertesGlobales.push('Tableau par paliers impossible : ' + ((e && e.message) || e)); }
+
+  return {
+    export: 'echeancier-global', exporteLe: new Date().toISOString(),
+    projet: { dateDemarrage: projetStartDate || null, dureeConstructionMois: dureeConstructionMois, nombrePrets: remb.length },
+    notes: [
+      'Mois n = période [debutPeriode, debutPeriode+1 mois[ ancrée sur la date de démarrage du projet.',
+      'Mensualité totale d\'un mois = mensualiteHorsAssurance + assurance. En différé : intérêts seuls (frais intercalaires) au prorata des jours sur le capital débloqué.',
+      'Assurance : cotisation constante sur le montant contractuel, sauf paliers d\'assurance ou avenant d\'assurance.'
+    ],
+    alertes: alertesGlobales,
+    chronologie: evenements,
+    prets, paliersGlobaux: paliers
+  };
+}
+
+function exportEcheancierGlobal() {
+  try {
+    const data = buildEcheancierGlobalExport();
+    const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'echeancier-global_' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    showSaveStatus('✓ Export de l\'échéancier global téléchargé', false);
+  } catch (err) {
+    console.warn('Erreur export échéancier global :', err);
+    showSaveStatus('⚠️ Export impossible : ' + err.message, false);
+  }
+}
+async function copyEcheancierGlobalExport() {
+  try {
+    const txt = JSON.stringify(buildEcheancierGlobalExport());
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(txt);
+    else {
+      const ta = document.createElement('textarea'); ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    showSaveStatus('✓ Export copié dans le presse-papiers', false);
+  } catch (err) {
+    showSaveStatus('⚠️ Copie impossible : ' + err.message, false);
+  }
+}
+
+// ══════════════════════════════════════════
 // CONFIRMATION (remplace window.confirm, non fiable dans certains
 // contextes d'affichage — retourne toujours une Promise<boolean>)
 // ══════════════════════════════════════════
@@ -2354,7 +2691,7 @@ function customConfirm(message, title) {
 const SAVE_KEY = 'simulateur-immo-v1';
 
 async function saveLocal() {
-  const data = { loans, nextId, duree, loanGroups, nextGroupId, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
+  const data = { loans, nextId, duree, loanGroups, nextGroupId, calcMode, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
   // Copie locale de secours (permet de retomber sur ses pattes hors-ligne)
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch(e) { /* tant pis, la sync en ligne prime */ }
 
@@ -2404,7 +2741,7 @@ function loadLocal() {
 // PARTAGE (fichier .json ou lien)
 // ══════════════════════════════════════════
 function getShareData() {
-  return { loans, nextId, duree, loanGroups, nextGroupId, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
+  return { loans, nextId, duree, loanGroups, nextGroupId, calcMode, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
 }
 
 function applyImportedData(data) {
