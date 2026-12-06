@@ -185,6 +185,7 @@ async function loadFromSupabase() {
   const meta = data.meta || {};
   if (typeof meta.apport === 'number')  apport = meta.apport;
   if (typeof meta.duree === 'number')   duree  = meta.duree;
+  applyLoanGroups(meta);
   if (typeof meta.dureeConstructionMois === 'number') dureeConstructionMois = meta.dureeConstructionMois;
   else if (typeof meta.dureeConstructionAns === 'number') dureeConstructionMois = meta.dureeConstructionAns * 12; // migration ancien format (années)
   if (typeof meta.projetStartDate === 'string') projetStartDate = meta.projetStartDate;
@@ -205,7 +206,7 @@ async function saveToSupabase() {
   const payload = {
     household_id: currentHouseholdId,
     loans, sections: SECTIONS, remb,
-    meta: { apport, duree, dureeConstructionMois, projetStartDate, nextId, nextRembId },
+    meta: { apport, duree, loanGroups, nextGroupId, dureeConstructionMois, projetStartDate, nextId, nextRembId },
     updated_at: new Date().toISOString(),
     updated_by: currentUser.id
   };
@@ -413,6 +414,9 @@ const COLORS = ["#4f8ef7","#f74f4f","#4fc97a","#f7c44f","#a04ff7","#f7804f"];
 let loans = [{"id":1,"label":"Prêt classique","montant":"160000","taux":"4"},{"id":2,"label":"PTZ","montant":"90000","taux":"0"},{"id":3,"label":"Prêt Famille (Jacquet + Courtois)","montant":"60000","taux":"0"}];
 let apport   = 90000;
 let nextId   = 4, duree = 25, tauxMoyen = 0, capital = 0;
+// Groupes de prêts : chaque prêt appartient à un groupe (loan.groupId) ; chaque groupe a sa propre durée.
+let loanGroups = [{"id":1,"label":"Groupe 1","duree":25}];
+let nextGroupId = 2;
 // Sécurité : nextId doit toujours être supérieur à tous les ids existants
 if (loans.length && loans.some(l=>l.id>=nextId)) nextId = Math.max(...loans.map(l=>l.id))+1;
 
@@ -426,53 +430,118 @@ function mensualiteCalc(cap, taux, ans) {
   return cap * r * Math.pow(1+r,n) / (Math.pow(1+r,n) - 1);
 }
 
-function onSliderChange(v) {
-  duree = parseInt(v);
-  document.getElementById("slider-val").textContent = v;
-  const pct = ((v-5)/20)*100;
-  document.getElementById("duree-slider").style.setProperty("--pct", pct+"%");
+function normalizeGroups() {
+  if (!Array.isArray(loanGroups) || !loanGroups.length) loanGroups = [{id:1,label:"Groupe 1",duree:duree||25}];
+  loanGroups.forEach(g => {
+    g.duree = Math.min(25, Math.max(5, parseInt(g.duree) || 25));
+    if (typeof g.label !== 'string') g.label = '';
+  });
+  const ids = new Set(loanGroups.map(g => g.id));
+  loans.forEach(l => { if (!ids.has(l.groupId)) l.groupId = loanGroups[0].id; });
+  if (loanGroups.some(g => g.id >= nextGroupId)) nextGroupId = Math.max(...loanGroups.map(g => g.id)) + 1;
+  duree = loanGroups[0].duree; // compat : ancienne variable globale = durée du 1er groupe
+}
+
+// Charge les groupes depuis un objet de données (Supabase meta, sauvegarde locale, import).
+// Anciennes données sans groupes : un seul groupe reprenant l'ancienne durée globale.
+function applyLoanGroups(src) {
+  if (src && Array.isArray(src.loanGroups) && src.loanGroups.length) loanGroups = src.loanGroups;
+  else loanGroups = [{id:1,label:"Groupe 1",duree:(src && typeof src.duree === 'number') ? src.duree : duree}];
+  if (src && typeof src.nextGroupId === 'number') nextGroupId = src.nextGroupId;
+}
+
+function groupLabel(g, i) { return g.label || ('Groupe ' + (i+1)); }
+
+function onGroupDuree(gid, el) {
+  const g = loanGroups.find(x => x.id === gid);
+  if (!g) return;
+  g.duree = parseInt(el.value);
+  const val = document.getElementById("gdur-" + gid);
+  if (val) val.textContent = g.duree;
+  el.style.setProperty("--pct", ((g.duree - 5) / 20 * 100) + "%");
+  duree = loanGroups[0].duree;
   refreshMensualite();
 }
 
 function refreshMensualite() {
   const disp = document.getElementById("mensualite-display");
   const det  = document.getElementById("mensualite-details");
+  const phasesEl = document.getElementById("men-phases");
+
+  // Calcul par groupe (chaque groupe a sa durée), puis agrégat global
+  const calc = loanGroups.map((g, gi) => {
+    const ls  = loans.filter(l => l.groupId === g.id);
+    const n   = g.duree * 12;
+    const cap = ls.reduce((s,l) => s + p(l.montant), 0);
+    const int = ls.reduce((s,l) => s + p(l.montant) * p(l.taux) / 100, 0);
+    const m   = ls.reduce((s,l) => s + mensualiteCalc(p(l.montant), p(l.taux), g.duree), 0);
+    return { g, gi, ls, n, cap, taux: cap > 0 ? int / cap * 100 : 0, m, tot: m * n };
+  });
+
+  // Mini-récap de chaque groupe (sous son slider)
+  calc.forEach(c => {
+    const el = document.getElementById("gm-" + c.g.id);
+    if (!el) return;
+    el.innerHTML = c.cap > 0
+      ? '<b>' + fmt(c.m, 2) + ' €/mois</b> · ' + fmt(c.cap) + ' € · taux moyen ' + c.taux.toFixed(2) + '%'
+      : 'Renseignez les prêts de ce groupe';
+  });
+
   if (capital <= 0) {
     disp.innerHTML = '<div class="mensualite-placeholder">Renseignez vos prêts ci-dessus</div>';
     det.classList.remove("show");
+    if (phasesEl) phasesEl.innerHTML = '';
     sharedMensualite = 0;
     syncMensualiteToBudget();
     return;
   }
-  const n = duree * 12;
-  const mTotal = loans.reduce((s,l) => s + mensualiteCalc(p(l.montant), p(l.taux), duree), 0);
-  const total = mTotal * n;
+
+  const active   = calc.filter(c => c.cap > 0);
+  const mTotal   = calc.reduce((s,c) => s + c.m, 0);
+  const total    = calc.reduce((s,c) => s + c.tot, 0);
   const interets = total - capital;
+  const maxN     = Math.max(...active.map(c => c.n));
   disp.innerHTML = '<div class="mensualite-value">'+fmt(mTotal,2)+' <span class="mensualite-unit">€/mois</span></div>';
   document.getElementById("cout-total").textContent     = fmt(total)+" €";
   document.getElementById("cout-interets").textContent  = fmt(interets)+" €";
-  document.getElementById("nb-mensualites").textContent = n;
+  document.getElementById("nb-mensualites").textContent = maxN;
   document.getElementById("bar-cap").style.width = (capital/total*100)+"%";
   document.getElementById("bar-int").style.width = (interets/total*100)+"%";
   det.classList.add("show");
 
-  // Breakdown par prêt
+  // Phases : quand un groupe se termine avant les autres, la mensualité baisse
+  if (phasesEl) {
+    const ends = [...new Set(active.map(c => c.g.duree))].sort((a,b) => a-b);
+    phasesEl.innerHTML = ends.slice(0, -1).map(d => {
+      const after = active.filter(c => c.g.duree > d).reduce((s,c) => s + c.m, 0);
+      return '<span>Après ' + d + ' ans : <b style="color:#4fc97a">' + fmt(after,2) + ' €/mois</b></span>';
+    }).join('');
+  }
+
+  // Détail : par groupe (si plusieurs) puis par prêt
   const menLoans = document.getElementById("men-loans");
   if (menLoans) {
-    const rows = loans
-      .map((l,i) => ({ l, i, m: mensualiteCalc(p(l.montant), p(l.taux), duree) }))
-      .filter(o => p(o.l.montant) > 0);
-    menLoans.innerHTML = rows.map(({l,i,m}) => {
-      const color = COLORS[i % COLORS.length];
-      const pct   = mTotal > 0 ? m / mTotal * 100 : 0;
-      const label = l.label || ('Prêt ' + (i+1));
-      return '<div class="men-loan-row">' +
-        '<div class="men-loan-dot" style="background:'+color+'"></div>' +
-        '<div class="men-loan-label" title="'+esc(label)+'">'+esc(label)+'</div>' +
-        '<div class="men-loan-bar-bg"><div class="men-loan-bar" style="width:'+pct.toFixed(1)+'%;background:'+color+'"></div></div>' +
-        '<div class="men-loan-amt" style="color:'+color+'">'+fmt(m,2)+' €/mois</div>' +
-        '<div class="men-loan-pct">'+pct.toFixed(0)+'%</div>' +
-      '</div>';
+    const multi = loanGroups.length > 1;
+    menLoans.innerHTML = active.map(c => {
+      const head = multi
+        ? '<div class="men-group-head"><span>' + esc(groupLabel(c.g, c.gi)) + ' · ' + c.g.duree + ' ans</span><span>' + fmt(c.m,2) + ' €/mois</span></div>'
+        : '';
+      const rows = c.ls
+        .map(l => ({ l, i: loans.indexOf(l), m: mensualiteCalc(p(l.montant), p(l.taux), c.g.duree) }))
+        .filter(o => p(o.l.montant) > 0)
+        .map(({l,i,m}) => {
+          const color = COLORS[i % COLORS.length];
+          const pct   = mTotal > 0 ? m / mTotal * 100 : 0;
+          const label = l.label || ('Prêt ' + (i+1));
+          return '<div class="men-loan-row">' +
+            '<div class="men-loan-dot" style="background:'+color+'"></div>' +
+            '<div class="men-loan-label" title="'+esc(label)+'">'+esc(label)+'</div>' +
+            '<div class="men-loan-bar-bg"><div class="men-loan-bar" style="width:'+pct.toFixed(1)+'%;background:'+color+'"></div></div>' +
+            '<div class="men-loan-amt" style="color:'+color+'">'+fmt(m,2)+' €/mois</div>' +
+            '<div class="men-loan-pct">'+pct.toFixed(0)+'%</div>' +
+          '</div>';
+        }).join('');
+      return head + rows;
     }).join('');
   }
 
@@ -528,14 +597,55 @@ function refreshProjet() {
   } else { bloc.classList.remove("show"); }
 }
 
-function addLoan() { loans.push({id:nextId++,label:"",montant:"",taux:""}); renderLoans(); }
+function addLoan(gid) {
+  const g = loanGroups.find(x => x.id === gid) || loanGroups[0];
+  loans.push({id:nextId++,label:"",montant:"",taux:"",groupId:g.id});
+  renderLoans();
+}
 function removeLoan(id) { if(loans.length>1){ loans=loans.filter(l=>l.id!==id); renderLoans(); } }
 function updateLoan(id,field,val) { loans=loans.map(l=>l.id===id?{...l,[field]:val}:l); refreshPrets(); }
 function moveLoan(id, dir) {
-  const i=loans.findIndex(l=>l.id===id);
-  if (dir==='up' && i>0)                 { [loans[i-1],loans[i]]=[loans[i],loans[i-1]]; }
-  else if (dir==='down' && i<loans.length-1) { [loans[i],loans[i+1]]=[loans[i+1],loans[i]]; }
+  // Monte/descend le prêt à l'intérieur de son groupe
+  const loan = loans.find(l=>l.id===id);
+  if (!loan) return;
+  const same = loans.filter(l=>l.groupId===loan.groupId);
+  const j = same.indexOf(loan);
+  const other = dir==='up' ? same[j-1] : same[j+1];
+  if (!other) return;
+  const a = loans.indexOf(loan), b = loans.indexOf(other);
+  [loans[a], loans[b]] = [loans[b], loans[a]];
   renderLoans();
+}
+function moveLoanToGroup(id, gid) {
+  const loan = loans.find(l=>l.id===id);
+  if (!loan) return;
+  loan.groupId = parseInt(gid);
+  renderLoans();
+}
+
+function addGroup() {
+  const g = {id:nextGroupId++, label:"Groupe "+(loanGroups.length+1), duree:25};
+  loanGroups.push(g);
+  loans.push({id:nextId++,label:"",montant:"",taux:"",groupId:g.id});
+  renderLoans();
+}
+async function removeGroup(gid) {
+  if (loanGroups.length <= 1) return;
+  const ls = loans.filter(l=>l.groupId===gid);
+  if (ls.some(l => p(l.montant) > 0)) {
+    const ok = await customConfirm('Supprimer ce groupe et ses ' + ls.length + ' prêt(s) ?', '🗑️ Suppression du groupe');
+    if (!ok) return;
+  }
+  loanGroups = loanGroups.filter(g=>g.id!==gid);
+  loans = loans.filter(l=>l.groupId!==gid);
+  if (!loans.length) loans.push({id:nextId++,label:"",montant:"",taux:"",groupId:loanGroups[0].id});
+  renderLoans();
+}
+function onGroupLabel(gid, val) {
+  const g = loanGroups.find(x=>x.id===gid);
+  if (g) g.label = val;
+  refreshMensualite();
+  document.querySelectorAll('.loan-group-select option[value="'+gid+'"]').forEach(o => { o.textContent = val || ('Groupe ' + (loanGroups.indexOf(g)+1)); });
 }
 
 function refreshPrets() {
@@ -573,34 +683,70 @@ function refreshPrets() {
 }
 
 function renderLoans() {
+  normalizeGroups();
   const c=document.getElementById("loans"); c.innerHTML="";
-  loans.forEach((loan,i)=>{
-    const color=COLORS[i%COLORS.length];
-    const d=document.createElement("div");
-    d.className="loan-card"; d.style.setProperty("--accent",color);
-    const isFirst=i===0, isLast=i===loans.length-1;
-    d.innerHTML=
-      '<div class="loan-header">'+
-        '<input class="loan-label" type="text" placeholder="Prêt '+(i+1)+'" value="'+esc(loan.label)+'"'+
-          ' oninput="loans.find(l=>l.id==='+loan.id+').label=this.value;refreshPrets();" />'+
-        '<div class="loan-move-btns">'+
-          '<button class="btn-move" onclick="moveLoan('+loan.id+',\'up\')" '+(isFirst?'disabled':'')+' title="Monter">↑</button>'+
-          '<button class="btn-move" onclick="moveLoan('+loan.id+',\'down\')" '+(isLast?'disabled':'')+' title="Descendre">↓</button>'+
+  const multi = loanGroups.length > 1;
+  loanGroups.forEach((g, gi) => {
+    const box = document.createElement("div");
+    box.className = "loan-group";
+    const pct = ((g.duree - 5) / 20 * 100);
+    box.innerHTML =
+      '<div class="group-header">'+
+        '<input class="group-label" type="text" placeholder="Groupe '+(gi+1)+'" value="'+esc(g.label)+'"'+
+          ' oninput="onGroupLabel('+g.id+',this.value)" />'+
+        (multi?'<button class="btn-remove" onclick="removeGroup('+g.id+')" title="Supprimer ce groupe">×</button>':'')+
+      '</div>'+
+      '<div class="group-slider">'+
+        '<div class="slider-row">'+
+          '<input type="range" min="5" max="25" step="1" value="'+g.duree+'" style="--pct:'+pct+'%"'+
+            ' oninput="onGroupDuree('+g.id+',this)" />'+
+          '<div class="slider-years"><span id="gdur-'+g.id+'">'+g.duree+'</span> ans</div>'+
         '</div>'+
-        (loans.length>1?'<button class="btn-remove" onclick="removeLoan('+loan.id+')">×</button>':'')+
-      '</div>'+
-      '<div class="loan-inputs">'+
-        '<div class="input-wrap montant">'+
-          '<input type="text" inputmode="numeric" placeholder="Montant" value="'+loan.montant+'"'+
-            ' oninput="updateLoan('+loan.id+',\'montant\',this.value.replace(/[^0-9.,]/g,\'\'))" />'+
-          '<span class="input-unit">€</span></div>'+
-        '<div class="input-wrap taux">'+
-          '<input type="text" inputmode="decimal" placeholder="Taux" value="'+loan.taux+'"'+
-            ' oninput="updateLoan('+loan.id+',\'taux\',this.value.replace(/[^0-9.,]/g,\'\'))" />'+
-          '<span class="input-unit">%</span></div>'+
-      '</div>'+
-      '<div class="loan-summary" id="s'+loan.id+'" style="display:none"></div>';
-    c.appendChild(d);
+        '<div class="slider-ticks"><span>5</span><span>10</span><span>15</span><span>20</span><span>25 ans</span></div>'+
+        '<div class="group-mini" id="gm-'+g.id+'"></div>'+
+      '</div>';
+    const groupLoansList = loans.filter(l => l.groupId === g.id);
+    groupLoansList.forEach((loan, j) => {
+      const i = loans.indexOf(loan);
+      const color=COLORS[i%COLORS.length];
+      const d=document.createElement("div");
+      d.className="loan-card"; d.style.setProperty("--accent",color);
+      const isFirst=j===0, isLast=j===groupLoansList.length-1;
+      const sel = multi
+        ? '<select class="loan-group-select" onchange="moveLoanToGroup('+loan.id+',this.value)" title="Changer de groupe">'+
+            loanGroups.map((gg,k)=>'<option value="'+gg.id+'"'+(gg.id===g.id?' selected':'')+'>'+esc(groupLabel(gg,k))+'</option>').join('')+
+          '</select>'
+        : '';
+      d.innerHTML=
+        '<div class="loan-header">'+
+          '<input class="loan-label" type="text" placeholder="Prêt '+(i+1)+'" value="'+esc(loan.label)+'"'+
+            ' oninput="loans.find(l=>l.id==='+loan.id+').label=this.value;refreshPrets();" />'+
+          sel+
+          '<div class="loan-move-btns">'+
+            '<button class="btn-move" onclick="moveLoan('+loan.id+',\'up\')" '+(isFirst?'disabled':'')+' title="Monter">↑</button>'+
+            '<button class="btn-move" onclick="moveLoan('+loan.id+',\'down\')" '+(isLast?'disabled':'')+' title="Descendre">↓</button>'+
+          '</div>'+
+          (loans.length>1?'<button class="btn-remove" onclick="removeLoan('+loan.id+')">×</button>':'')+
+        '</div>'+
+        '<div class="loan-inputs">'+
+          '<div class="input-wrap montant">'+
+            '<input type="text" inputmode="numeric" placeholder="Montant" value="'+loan.montant+'"'+
+              ' oninput="updateLoan('+loan.id+',\'montant\',this.value.replace(/[^0-9.,]/g,\'\'))" />'+
+            '<span class="input-unit">€</span></div>'+
+          '<div class="input-wrap taux">'+
+            '<input type="text" inputmode="decimal" placeholder="Taux" value="'+loan.taux+'"'+
+              ' oninput="updateLoan('+loan.id+',\'taux\',this.value.replace(/[^0-9.,]/g,\'\'))" />'+
+            '<span class="input-unit">%</span></div>'+
+        '</div>'+
+        '<div class="loan-summary" id="s'+loan.id+'" style="display:none"></div>';
+      box.appendChild(d);
+    });
+    const add = document.createElement("button");
+    add.className = "btn-add";
+    add.textContent = "+ AJOUTER UN PRÊT";
+    add.setAttribute("onclick", "addLoan(" + g.id + ")");
+    box.appendChild(add);
+    c.appendChild(box);
   });
   refreshPrets();
 }
@@ -2208,7 +2354,7 @@ function customConfirm(message, title) {
 const SAVE_KEY = 'simulateur-immo-v1';
 
 async function saveLocal() {
-  const data = { loans, nextId, duree, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
+  const data = { loans, nextId, duree, loanGroups, nextGroupId, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
   // Copie locale de secours (permet de retomber sur ses pattes hors-ligne)
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch(e) { /* tant pis, la sync en ligne prime */ }
 
@@ -2230,6 +2376,7 @@ function loadLocal() {
     if (Array.isArray(data.loans))   loans    = data.loans;
     if (typeof data.nextId === 'number') nextId = data.nextId;
     if (typeof data.duree  === 'number') duree  = data.duree;
+    applyLoanGroups(data);
     if (typeof data.apport === 'number') apport = data.apport;
     if (Array.isArray(data.SECTIONS))    SECTIONS = data.SECTIONS;
     if (Array.isArray(data.remb))    remb    = data.remb;
@@ -2257,13 +2404,14 @@ function loadLocal() {
 // PARTAGE (fichier .json ou lien)
 // ══════════════════════════════════════════
 function getShareData() {
-  return { loans, nextId, duree, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
+  return { loans, nextId, duree, loanGroups, nextGroupId, apport, SECTIONS, remb, nextRembId, dureeConstructionMois, projetStartDate, savedAt: Date.now() };
 }
 
 function applyImportedData(data) {
   if (Array.isArray(data.loans))   loans    = data.loans;
   if (typeof data.nextId === 'number') nextId = data.nextId;
   if (typeof data.duree  === 'number') duree  = data.duree;
+  applyLoanGroups(data);
   if (typeof data.apport === 'number') apport = data.apport;
   if (Array.isArray(data.SECTIONS))    SECTIONS = data.SECTIONS;
   if (Array.isArray(data.remb))    remb    = data.remb;
@@ -2446,14 +2594,6 @@ function refreshAfterImport() {
   if (dcInput) dcInput.value = dureeConstructionMois || '';
   const psInput = document.getElementById('projet-start-date');
   if (psInput) psInput.value = projetStartDate || '';
-  const slider = document.getElementById('duree-slider');
-  if (slider) {
-    slider.value = duree;
-    const sliderVal = document.getElementById('slider-val');
-    if (sliderVal) sliderVal.textContent = duree;
-    const pct = ((duree - 5) / 20) * 100;
-    slider.style.setProperty('--pct', pct + '%');
-  }
   renderLoans();
   renderBudget();
   renderRemb();
@@ -2915,17 +3055,6 @@ function openEcheancierLoanModal(id) {
     if (!loadedOnline) loadLocal(); // filet de sécurité (hors-ligne, ou tout premier chargement)
   }
   loadGsheetConfig();
-  // Sync slider UI avec la durée chargée
-  (function() {
-    const slider = document.getElementById('duree-slider');
-    if (slider) {
-      slider.value = duree;
-      const sliderVal = document.getElementById('slider-val');
-      if (sliderVal) sliderVal.textContent = duree;
-      const pct = ((duree - 5) / 20) * 100;
-      slider.style.setProperty('--pct', pct + '%');
-    }
-  })();
   (function() {
     const dcInput = document.getElementById('duree-construction-input');
     if (dcInput) dcInput.value = dureeConstructionMois || '';

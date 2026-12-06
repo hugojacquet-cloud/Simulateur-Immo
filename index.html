@@ -214,9 +214,9 @@ if ('serviceWorker' in navigator) {
   </div>
 
   <div class="loans" id="loans"><div class="loan-card" style="--accent: #4f8ef7;"><div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt 1" value="Prêt classique" oninput="loans[0].label=this.value;refreshPrets();"><button class="btn-remove" onclick="removeLoan(1)">×</button></div><div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" placeholder="Montant" value="230000" oninput="updateLoan(1,'montant',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">€</span></div><div class="input-wrap taux"><input type="text" inputmode="decimal" placeholder="Taux" value="4" oninput="updateLoan(1,'taux',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">%</span></div></div><div class="loan-summary" id="s1" style="display: block;">160 000 € × 4% = <span>6 400 €/an</span></div></div><div class="loan-card" style="--accent: #f74f4f;"><div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt 2" value="PTZ" oninput="loans[1].label=this.value;refreshPrets();"><button class="btn-remove" onclick="removeLoan(2)">×</button></div><div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" placeholder="Montant" value="90000" oninput="updateLoan(2,'montant',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">€</span></div><div class="input-wrap taux"><input type="text" inputmode="decimal" placeholder="Taux" value="0" oninput="updateLoan(2,'taux',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">%</span></div></div><div class="loan-summary" id="s2" style="display: block;">90 000 € × 0% = <span>0 €/an</span></div></div><div class="loan-card" style="--accent: #4fc97a;"><div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt 3" value="Prêt Famille (Jacquet + Courtois)" oninput="loans[2].label=this.value;refreshPrets();"><button class="btn-remove" onclick="removeLoan(3)">×</button></div><div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" placeholder="Montant" value="60000" oninput="updateLoan(3,'montant',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">€</span></div><div class="input-wrap taux"><input type="text" inputmode="decimal" placeholder="Taux" value="0" oninput="updateLoan(3,'taux',this.value.replace(/[^0-9.,]/g,''))"><span class="input-unit">%</span></div></div><div class="loan-summary" id="s3" style="display: block;">60 000 € × 0% = <span>0 €/an</span></div></div></div>
-  <button class="btn-add" onclick="addLoan()">+ AJOUTER UN PRÊT</button>
+  <button class="btn-add btn-add-group" onclick="addGroup()">+ AJOUTER UN GROUPE DE PRÊTS</button>
 
-  <!-- Taux moyen -->
+  <!-- Taux moyen (global : englobe tous les groupes) -->
   <div class="result visible" id="result">
     <div class="block-label" style="color:#3a5a8a">Taux moyen pondéré</div>
     <div class="result-rate" id="result-rate">2.06<sup>%</sup></div>
@@ -232,11 +232,7 @@ if ('serviceWorker' in navigator) {
   <!-- Mensualité -->
   <div class="mensualite-section">
     <div class="block-label" style="color:#4fc97a;margin-bottom:14px">Mensualité estimée</div>
-    <div class="slider-row">
-      <input type="range" id="duree-slider" min="5" max="25" value="25" step="1" oninput="onSliderChange(this.value)" style="--pct: 100%;">
-      <div class="slider-years"><span id="slider-val">25</span> ans</div>
-    </div>
-    <div class="slider-ticks"><span>5</span><span>10</span><span>15</span><span>20</span><span>25 ans</span></div>
+    <div class="men-phases" id="men-phases"></div>
     <div id="mensualite-display"><div class="mensualite-value">1 345 <span class="mensualite-unit">€/mois</span></div></div>
     <div class="mensualite-details show" id="mensualite-details">
       <div class="details-row">

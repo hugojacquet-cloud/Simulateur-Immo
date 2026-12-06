@@ -77,6 +77,21 @@ body{min-height:100vh;background:#0d1117;font-family:-apple-system,BlinkMacSyste
 .slider-years{font-size:1.3rem;font-weight:800;color:#4fc97a;min-width:58px;text-align:right;white-space:nowrap}
 .slider-ticks{display:flex;justify-content:space-between;padding:0 2px;margin-bottom:16px}
 .slider-ticks span{font-size:.65rem;color:#2a4a30}
+/* ── GROUPES DE PRÊTS ── */
+.loan-group{background:#0a1a10;border:1px solid #4fc97a40;border-radius:14px;padding:14px 14px 12px;display:flex;flex-direction:column;gap:10px}
+.group-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.group-label{background:transparent;border:none;outline:none;font-weight:800;font-size:.8rem;letter-spacing:2px;text-transform:uppercase;color:#4fc97a;width:75%;font-family:inherit}
+.group-label::placeholder{color:#2a6a40}
+.group-slider{padding:2px 2px 0}
+.group-slider .slider-ticks{margin-bottom:8px}
+.group-mini{font-size:.74rem;color:#7a9a8a;text-align:center;font-variant-numeric:tabular-nums}
+.group-mini b{color:#4fc97a;font-size:.95rem}
+.loan-group .btn-add{margin-top:0;border-color:#1f4a2c;color:#3a6a4a}
+.btn-add-group{border-color:#4fc97a55;color:#4fc97a}
+.loan-group-select{background:#ffffff10;border:none;color:#8b949e;border-radius:6px;padding:4px 6px;font-size:.68rem;font-family:inherit;max-width:110px}
+.men-group-head{display:flex;justify-content:space-between;gap:8px;font-size:.66rem;letter-spacing:1px;text-transform:uppercase;color:#4fc97a;margin-top:8px;font-weight:700}
+.men-group-head:first-child{margin-top:0}
+.men-phases{font-size:.7rem;color:#7a9a8a;margin:-4px 0 12px;display:flex;flex-direction:column;gap:2px}
 .mensualite-details{margin-top:14px;display:none}
 .mensualite-details.show{display:block}
 .details-row{display:flex;justify-content:space-around;border-top:1px solid #1a3a22;padding-top:12px;gap:8px}
