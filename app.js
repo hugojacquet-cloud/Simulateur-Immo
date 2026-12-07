@@ -1267,7 +1267,7 @@ function updateDureeConstruction(value) {
 // par prêt est maintenu (les éventuels doublons précédents sont remplacés).
 // ══════════════════════════════════════════
 function loansEnDiffere() {
-  return remb.filter(l => { ensureAvenants(l); return l.differe && !isDiffereFixe(l); });
+  return remb.filter(l => { ensureAvenants(l); return l.differe; });
 }
 
 function disbWarn(l) {
@@ -1275,10 +1275,6 @@ function disbWarn(l) {
   const d = (l.avenants || []).filter(a => a.type === 'deblocage').reduce((x, a) => x + (parseFloat(a.montant) || 0), 0);
   const reste = (parseFloat(l.montant) || 0) - d;
   return reste > 0.5 ? ' <span style="color:#f77a6a">⚠️ ' + eurP(reste) + ' pas encore débloqués</span>' : '';
-}
-function fixedNote() {
-  const f = remb.filter(l => isDiffereFixe(l));
-  return f.length ? '<br><span style="color:#8b949e">' + f.map(l => esc(l.label || 'Prêt')).join(', ') + ' : différé réglementaire inchangé</span>' : '';
 }
 function openFinDiffereModal() {
   const desc = document.getElementById('fin-differe-desc');
@@ -1302,8 +1298,9 @@ function openFinDiffereModal() {
     affected.innerHTML = loans.map(l => {
       const already = (l.avenants || []).find(a => a.type === 'debut_capital');
       return '🏗️ ' + esc(l.label || 'Prêt') + (already ? ' <span style="color:#8b949e">(déjà déclarée au ' + formatDateFR(already.dateISO) + ' — sera remplacée)</span>' : '') +
-        (l.differeRegMois > 0 ? ' <span style="color:#8b949e">(amortissement au plus tôt au mois ' + l.differeRegMois + ')</span>' : '') + disbWarn(l);
-    }).join('<br>') + fixedNote();
+        (l.differeRegMois > 0 ? ' <span style="color:#8b949e">(amortissement au plus tôt au mois ' + l.differeRegMois + ')</span>' : '') +
+        (isDiffereFixe(l) ? ' <span style="color:#8b949e">(+ ' + Math.max(0, tableShape(l).fa - PTZ_MISE_A_DISPO_MAX) + ' mois de différé réglementaire après cette date)</span>' : '') + disbWarn(l);
+    }).join('<br>');
     dateInput.style.display = '';
     submitBtn.style.display = '';
     let suggested = '';
@@ -2323,7 +2320,7 @@ function buildCollapsedSummaryHtml(loan, st) {
 function renderRemb() {
   normalizeRembStates();
   const dgb = document.getElementById('differe-global-block');
-  if (dgb) dgb.style.display = remb.some(l => l.differe && !isDiffereFixe(l)) ? '' : 'none';
+  if (dgb) dgb.style.display = remb.some(l => l.differe) ? '' : 'none';
   const c = document.getElementById('remb-list');
   if (!c) return;
   c.innerHTML = '';
@@ -2554,7 +2551,7 @@ function buildEcheancierGlobalExport() {
       } else if (a.type === 'remb_anticipe') { o.montant = r(a.montant); o.mode = a.mode || null; }
       else if (a.type === 'taux') { o.nouveauTaux = a.nouveauTaux; o.mode = a.mode || null; }
       else if (a.type === 'assurance') { o.nouvelleAssuranceTaux = a.nouvelleAssuranceTaux; }
-      else if (a.type === 'debut_capital') { o.differeRegMoisPret = parseInt(loan.differeRegMois) || 0; }
+      else if (a.type === 'debut_capital') { o.differeRegMoisPret = parseInt(loan.differeRegMois) || 0; if (loan.table && isDiffereFixe(loan)) o.noteDiffereReglementaire = 'PTZ : remboursement du capital = fin de mise à disposition + ' + Math.max(0, tableShape(loan).fa - PTZ_MISE_A_DISPO_MAX) + ' mois de différé réglementaire'; }
       if (projetStartDate && !a.dateISO) alertes.push('Avenant « ' + describeAvenant(a) + ' » sans date réelle (positionné via atMonth ' + (a.atMonth != null ? a.atMonth : '?') + ').');
       o.brut = a;
       evenements.push({ date: a.dateISO || null, moisEffet: m + 1, pret: loan.label || 'Prêt', type: a.type, detail: describeAvenant(a), previsionnel: !!a.previsionnel });
@@ -3243,6 +3240,7 @@ function tableAssurance(loan, i) {
   return sum ? r2(total * w / sum) : 0;
 }
 const _faCache = new WeakMap();
+const PTZ_MISE_A_DISPO_MAX = 36; // mois max de mise à disposition des fonds (le reste du différé du tableau = différé réglementaire)
 function isDiffereFixe(loan) { return !!loan.table && (loan.differeFixe === true || /ptz/i.test(loan.label || '')); }
 // Forme d'un prêt « tableau banque » : n mois au tableau, fa = 1er mois avec capital,
 // D = longueur effective du différé (raccourcie par une « fin de différé » déclarée, sauf différé réglementaire PTZ), N = durée effective.
@@ -3252,7 +3250,13 @@ function tableShape(loan) {
   if (fa === undefined) { fa = cap.findIndex(x => x > 0.005); if (fa < 0) fa = n; _faCache.set(cap, fa); }
   let D = fa;
   const debut = (loan.avenants || []).find(a => a.type === 'debut_capital');
-  if (debut && projetStartDate && !isDiffereFixe(loan)) D = Math.max(0, Math.min(fa, avenantMonthIndex(loan, debut)));
+  if (debut && projetStartDate) {
+    const m = avenantMonthIndex(loan, debut);
+    // PTZ : le différé réglementaire (ex. 60 − 36 = 24 mois) s'ajoute APRÈS la fin de la mise à disposition des fonds ;
+    // raccourcir la mise à disposition avance donc aussi le début du remboursement du PTZ.
+    const reg = isDiffereFixe(loan) ? Math.max(0, fa - PTZ_MISE_A_DISPO_MAX) : 0;
+    D = Math.max(0, Math.min(fa, m + reg));
+  }
   return { n, fa, D, N: D + (n - fa), debut };
 }
 function computeTableSchedule(loan) {
@@ -3345,13 +3349,13 @@ function validateTableLoan(id) {
 }
 function tableLoanCardHtml(loan, i, actionsHtml) {
   const sh = tableShape(loan);
-  const dl = (loan.avenants || []).filter(a => a.type === 'deblocage' || (a.type === 'debut_capital' && !isDiffereFixe(loan)))
+  const dl = (loan.avenants || []).filter(a => a.type === 'deblocage' || a.type === 'debut_capital')
     .sort((a, b) => (a.dateISO || '') < (b.dateISO || '') ? -1 : 1);
   const dlHtml = dl.length ? dl.map(a => '<div class="avenant-item"' + (a.type === 'deblocage' ? ' onclick="openAvenantModal(' + loan.id + ',' + a.id + ')" title="Cliquer pour modifier"' : '') + '><span>' + esc(describeAvenant(a)) +
       '</span><button class="avenant-del" onclick="event.stopPropagation();deleteAvenant(' + loan.id + ',' + a.id + ')">×</button></div>').join('')
     : '<div class="avenant-empty">Aucun déblocage — pas d\'intérêts intercalaires tant que rien n\'est débloqué</div>';
   const shifted = sh.D < sh.fa ? ' · ⏩ fin de différé avancée de ' + (sh.fa - sh.D) + ' mois' : '';
-  const fixe = isDiffereFixe(loan) ? ' · différé réglementaire (non modifiable)' : '';
+  const fixe = isDiffereFixe(loan) ? ' · dont ' + Math.max(0, sh.fa - PTZ_MISE_A_DISPO_MAX) + ' mois de différé réglementaire après la fin de mise à disposition' : '';
   return '<div class="loan-header"><input class="loan-label" type="text" placeholder="Prêt ' + (i + 1) + '" value="' + esc(loan.label) + '" oninput="updateRemb(' + loan.id + ',\'label\',this.value)" />' + actionsHtml + '</div>' +
     '<div class="loan-inputs"><div class="input-wrap montant"><input type="text" inputmode="numeric" id="remb-montant-' + loan.id + '" placeholder="Montant" value="' + loan.montant + '" oninput="this.value=this.value.replace(/[^0-9.,]/g,\'\')" /><span class="input-unit">€</span></div>' +
     '<div class="input-wrap taux"><input type="text" inputmode="decimal" id="remb-taux-' + loan.id + '" placeholder="Taux" value="' + loan.taux + '" oninput="this.value=this.value.replace(/[^0-9.,]/g,\'\')" /><span class="input-unit">%</span></div></div>' +
